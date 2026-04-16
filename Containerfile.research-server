@@ -1,0 +1,62 @@
+# Containerfile.research-server — locked-down literature fetcher for sandboxed agents
+#
+# Exposes a single MCP tool over HTTP: fetch(url, prompt) -> str
+# - Fetches https URLs through the existing tinyproxy allowlist
+# - Extracts readable content via trafilatura
+# - Summarizes by spawning `claude -p` as a subprocess (routed through auth proxy)
+#
+# The claude binary is bind-mounted from the host at runtime, like the worker.
+# Fake credentials are also bind-mounted; the auth proxy swaps in the real token.
+#
+# RESEARCH_MODEL is pinned to a dated Haiku snapshot for reproducibility — bump
+# deliberately when re-baselining the eval harness.
+#
+# Build:  podman build -t claude-sandbox-research -f Containerfile.research-server .
+
+FROM cgr.dev/chainguard/wolfi-base:latest
+
+RUN apk add --no-cache \
+        python-3.12 \
+        py3.12-pip
+
+RUN pip install --no-cache-dir --break-system-packages \
+        fastmcp \
+        httpx \
+        numpy \
+        trafilatura
+
+RUN adduser -D -u 1001 research
+
+WORKDIR /home/research
+
+COPY research_mcp.py /usr/local/bin/research_mcp.py
+RUN chmod 755 /usr/local/bin/research_mcp.py
+
+USER research
+
+ENV HOME=/home/research \
+    ANTHROPIC_BASE_URL=http://claude-sandbox-auth:9090 \
+    HTTPS_PROXY=http://claude-sandbox-allowlist:8888 \
+    HTTP_PROXY=http://claude-sandbox-allowlist:8888 \
+    NO_PROXY=localhost,127.0.0.1,claude-sandbox-auth \
+    RESEARCH_LIFETIME_COST_USD=2.0 \
+    RESEARCH_HARD_DOC_CHARS=100000 \
+    RESEARCH_HTTP_CONCURRENT=10 \
+    RESEARCH_HTTP_RATE_PER_MIN=60 \
+    RESEARCH_HTTP_MAX_BYTES=5242880 \
+    RESEARCH_MODEL_CONCURRENT=5 \
+    RESEARCH_TIMEOUT=30 \
+    RESEARCH_MODEL=claude-haiku-4-5-20251001 \
+    RESEARCH_EXTRACTION_TIMEOUT=60 \
+    RESEARCH_INFERENCE_BACKEND=hybrid \
+    RESEARCH_LOCAL_BASE_URL=http://claude-sandbox-inference:11434 \
+    RESEARCH_LOCAL_MODEL=gemma4-e4b \
+    RESEARCH_LOCAL_TIMEOUT=60 \
+    RESEARCH_LOCAL_MAX_TOKENS=1024 \
+    S2_API_KEY="" \
+    S2_TIMEOUT=15 \
+    S2_MAX_RESULTS=20
+
+EXPOSE 8000
+
+CMD ["python3", "/usr/local/bin/research_mcp.py"]

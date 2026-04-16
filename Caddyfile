@@ -1,0 +1,37 @@
+{
+	admin localhost:2019
+	log default {
+		level INFO
+	}
+}
+
+:9090 {
+	log {
+		output stdout
+		format console
+		level INFO
+	}
+
+	request_body {
+		max_size 32MB
+	}
+
+	@messages {
+		path /v1/messages
+		path /v1/messages/*
+	}
+
+	handle @messages {
+		reverse_proxy https://api.anthropic.com {
+			header_up Host api.anthropic.com
+			header_up Authorization "Bearer {env.REAL_TOKEN}"
+			header_up -Proxy-Authorization
+			header_up -x-api-key
+			header_down -Anthropic-Organization-Id
+		}
+	}
+
+	handle {
+		respond 403
+	}
+}

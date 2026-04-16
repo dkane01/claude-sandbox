@@ -1,0 +1,20 @@
+# Base allowlist — domains needed for Claude agent operation.
+# Do not edit — add project-specific domains to allowlist.project.txt
+
+# Package registries
+^pypi\.org$
+^files\.pythonhosted\.org$
+
+# Git
+^github\.com$
+^raw\.githubusercontent\.com$
+
+# Claude telemetry (non-auth)
+^statsig\.anthropic\.com$
+^sentry\.io$
+
+# Semantic Scholar API (paper search + metadata)
+^api\.semanticscholar\.org$
+
+# ar5iv (HTML versions of arxiv papers)
+^ar5iv\.labs\.arxiv\.org$

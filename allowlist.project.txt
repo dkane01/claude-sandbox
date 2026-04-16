@@ -1,0 +1,55 @@
+# Project-specific allowed domains.
+# Add domains your agents need — one regex per line, anchored with ^ and $.
+# Restart after changes: podman compose restart allowlist
+#
+# Examples:
+#   ^registry\.npmjs\.org$
+#   ^crates\.io$
+#   ^docs\.rs$
+
+# GitHub (for source code research)
+^github\.com$
+^raw\.githubusercontent\.com$
+
+# Security research (pentest agent)
+^nvd\.nist\.gov$
+^services\.nvd\.nist\.gov$
+^cve\.org$
+^www\.cve\.org$
+^cve\.mitre\.org$
+^cwe\.mitre\.org$
+^attack\.mitre\.org$
+^capec\.mitre\.org$
+^owasp\.org$
+^www\.owasp\.org$
+^man7\.org$
+^docs\.podman\.io$
+^podman\.io$
+^docs\.docker\.com$
+^book\.hacktricks\.wiki$
+^cloud\.hacktricks\.wiki$
+^gtfobins\.github\.io$
+
+# Linux / kernel documentation
+^docs\.kernel\.org$
+^www\.kernel\.org$
+^man\.archlinux\.org$
+^docs\.fedoraproject\.org$
+^discussion\.fedoraproject\.org$
+^fedoramagazine\.org$
+
+# Vulnerability research
+^www\.exploit-db\.com$
+^seclists\.org$
+^lore\.kernel\.org$
+^bugzilla\.redhat\.com$
+^src\.fedoraproject\.org$
+^security\.archlinux\.org$
+
+# Caddy / container runtime research
+^pkg\.go\.dev$
+^caddyserver\.com$
+
+# Research / reference
+^arxiv\.org$
+^rfc-editor\.org$

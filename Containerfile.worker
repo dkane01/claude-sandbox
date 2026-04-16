@@ -1,0 +1,34 @@
+# Containerfile.worker — sandboxed agent execution environment (hardened)
+#
+# Chainguard wolfi-base: glibc, zero-CVE posture, daily rebuilds.
+# Claude binary is bind-mounted at runtime — not baked in.
+#
+# Build:  podman build -t claude-sandbox-agent -f Containerfile.worker .
+
+FROM cgr.dev/chainguard/wolfi-base:latest
+
+RUN apk add --no-cache \
+        bash \
+        curl \
+        git \
+        iproute2 \
+        python-3.12 \
+        py3.12-pip
+
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+RUN adduser -D -u 1000 agent
+
+COPY worker-entrypoint.sh /usr/local/bin/worker-entrypoint.sh
+RUN chmod +x /usr/local/bin/worker-entrypoint.sh
+
+USER agent
+WORKDIR /workspace
+
+ENTRYPOINT ["/usr/local/bin/worker-entrypoint.sh"]
+
+ENV HOME=/home/agent \
+    ANTHROPIC_BASE_URL=http://claude-sandbox-auth:9090 \
+    HTTP_PROXY=http://claude-sandbox-allowlist:8888 \
+    HTTPS_PROXY=http://claude-sandbox-allowlist:8888 \
+    NO_PROXY=localhost,127.0.0.1,claude-sandbox-auth,claude-sandbox-research

@@ -1,0 +1,36 @@
+# Research agent allowed domains.
+# Academic literature, documentation, and reference sources.
+# Restart after changes: podman compose restart allowlist
+
+# Academic publishers / preprint servers
+^dl\.acm\.org$
+^ieeexplore\.ieee\.org$
+^link\.springer\.com$
+^www\.sciencedirect\.com$
+^aclanthology\.org$
+^proceedings\.mlr\.press$
+^openreview\.net$
+^papers\.nips\.cc$
+^jmlr\.org$
+^www\.jmlr\.org$
+
+# Programming language / systems research
+^pldi\.sigplan\.org$
+^popl\.sigplan\.org$
+^icfp\.sigplan\.org$
+^www\.sigplan\.org$
+
+# Rust toolchain
+^sh\.rustup\.rs$
+^static\.rust-lang\.org$
+^crates\.io$
+^index\.crates\.io$
+^static\.crates\.io$
+
+# Documentation / reference
+^docs\.rs$
+^doc\.rust-lang\.org$
+^en\.wikipedia\.org$
+^ncatlab\.org$
+^www\.haskell\.org$
+^hackage\.haskell\.org$

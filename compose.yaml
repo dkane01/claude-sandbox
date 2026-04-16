@@ -1,0 +1,247 @@
+# compose.yaml — sandbox infrastructure for Claude Code agents
+#
+# Proxies:  podman compose up -d
+# Worker:   WORKSPACE=/path/to/project podman compose run --rm worker claude -p "prompt"
+# Stop:     podman compose down
+
+services:
+  # ── Auth proxy ──────────────────────────────────────────────────────────
+  # Injects real Bearer token for Anthropic API calls only.
+  auth:
+    build:
+      context: .
+      dockerfile: Containerfile.auth-proxy
+    image: localhost/claude-sandbox-proxy:latest
+    container_name: claude-sandbox-auth
+    volumes:
+      - ${HOME}/.claude/.credentials.json:/run/secrets/credentials.json:ro,z
+    networks:
+      sandbox:
+        ipv4_address: 10.89.2.10
+      external:
+    restart: unless-stopped
+    # k8s-file driver avoids journald rate-limiting (which silently drops Caddy access logs)
+    logging:
+      driver: k8s-file
+      options:
+        max-size: 50m
+
+  # ── Research server ─────────────────────────────────────────────────────
+  # MCP server exposing fetch, search, corpus_search tools. Fetches via
+  # tinyproxy, extracts via trafilatura, summarizes via `claude -p`
+  # subprocess routed through the auth proxy. S2 API key injected via
+  # podman secret (read from /run/secrets/s2-api-key at startup).
+  research:
+    build:
+      context: .
+      dockerfile: Containerfile.research-server
+    image: localhost/claude-sandbox-research:latest
+    container_name: claude-sandbox-research
+    networks:
+      sandbox:
+        ipv4_address: 10.89.2.12
+      # Bridges sandbox + inference_net so it can reach the inference server
+      inference_net:
+        ipv4_address: 10.89.4.11
+    # Static hostname resolution — both networks have dns_enabled: false
+    extra_hosts:
+      - "claude-sandbox-auth:10.89.2.10"
+      - "claude-sandbox-allowlist:10.89.2.11"
+      - "claude-sandbox-inference:10.89.4.10"
+    volumes:
+      # Claude binary from host (read-only) — used as extraction backend
+      - ${CLAUDE_BIN:-/usr/local/bin/claude}:/usr/local/bin/claude:ro,z
+      # Fake credentials — auth proxy swaps in the real token
+      - ./.sandbox-creds.json:/home/research/.claude/.credentials.json:ro,z
+      # Empty settings — no mcpServers, no recursion into ourselves
+      - ./.sandbox-research-settings.json:/home/research/.claude/settings.json:ro,z
+    secrets:
+      - s2-api-key
+    environment:
+      # Read API key from mounted secret file at startup
+      S2_API_KEY_FILE: /run/secrets/s2-api-key
+    # 1 GB to accommodate up to 5 concurrent claude -p subprocesses
+    # (each Bun runtime ~150-300MB resident).
+    mem_limit: 1g
+    cpus: 2
+    pids_limit: 128
+    # read_only fs would block claude -p from writing ~/.claude.json on startup.
+    # cap-drop ALL + no-new-privs + seccomp + non-root user are the load-bearing
+    # parts of the hardening — fs writability is acceptable for v1.
+    tmpfs:
+      - /tmp:size=64M
+    security_opt:
+      - no-new-privileges
+      - seccomp=./seccomp-no-userns.json
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+    logging:
+      driver: k8s-file
+      options:
+        max-size: 20m
+
+  # ── Inference server (profile-gated, opt-in) ────────────────────────────
+  # Local open-weights model (Gemma 4 E4B) served by ollama over its native
+  # /api/chat endpoint. Used by the research server when
+  # RESEARCH_INFERENCE_BACKEND=local|hybrid (default: hybrid — tries local
+  # first, falls back to Haiku via auth proxy if inference server is down).
+  #
+  # Requires GPU passthrough (NVIDIA Container Toolkit / CDI). Profile-gated
+  # so the default `podman compose up` does NOT start it — opt in with:
+  #   podman compose --profile inference up -d
+  #
+  # First-time setup after starting:
+  #   1. Import the Gemma 4 E4B model from GGUF:
+  #      podman exec claude-sandbox-inference ollama create gemma4-e4b \
+  #          -f /gguf/Modelfile.e4b
+  #   2. Verify: podman exec claude-sandbox-inference ollama list
+  #
+  # The research server defaults to hybrid mode. When this container is
+  # running, research fetches use the local model (~4.5s, free). When
+  # stopped, fetches transparently fall back to Haiku (~5s, metered).
+  # Stopping inference to free GPU for other work is a supported workflow.
+  inference:
+    profiles: ["inference"]
+    image: docker.io/ollama/ollama:latest
+    container_name: claude-sandbox-inference
+    networks:
+      # On inference_net ONLY — not on sandbox. This means:
+      #   - The research server can reach it (bridges sandbox + inference_net)
+      #   - The worker container CANNOT reach it directly
+      #   - Blocks the model-poisoning attack via /api/create (pentest R-inference #2)
+      #   - Blocks the keep_alive=0 unload DoS (pentest R-inference #8)
+      #   - Blocks direct prompt injection bypass (pentest R-inference #3)
+      # Segmentation alone is sufficient — no endpoint proxy needed because
+      # the only caller (research server) is trusted hardened code.
+      inference_net:
+        ipv4_address: 10.89.4.10
+    volumes:
+      # Model weights persist across container restarts
+      - inference-models:/root/.ollama
+      # GGUF files + Modelfiles for model import (read-only from host)
+      - ${HOME}/gemma4-gguf:/gguf:ro,z
+    # GPU passthrough via CDI. Requires nvidia-container-toolkit installed
+    # on the host and CDI enabled in podman config.
+    devices:
+      - nvidia.com/gpu=all
+    # Gemma 4 E4B at Q4_K_M is ~5.4 GB. 8 GB cap gives headroom for KV
+    # cache at 32K context + ollama overhead.
+    mem_limit: 8g
+    cpus: 4
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges
+    # Note: cap-drop ALL would block GPU access on some configurations.
+    # The inference container runs trusted code (just ollama serving a model)
+    # but is exposed to the worker via the research server. The pentest cycle
+    # against this profile will characterize what's actually safe to drop.
+    restart: unless-stopped
+    logging:
+      driver: k8s-file
+      options:
+        max-size: 50m
+
+  # ── Allowlist proxy ─────────────────────────────────────────────────────
+  # General internet for pip/git/research. No credentials injected.
+  allowlist:
+    image: docker.io/vimagick/tinyproxy:latest
+    container_name: claude-sandbox-allowlist
+    volumes:
+      - ./tinyproxy.conf:/etc/tinyproxy/tinyproxy.conf:ro,z
+      - ./allowlist.base.txt:/etc/tinyproxy/allowlist.base.txt:ro,z
+      - ./allowlist.project.txt:/etc/tinyproxy/allowlist.project.txt:ro,z
+    entrypoint: ["/bin/sh", "-c", "cat /etc/tinyproxy/allowlist.base.txt /etc/tinyproxy/allowlist.project.txt > /etc/tinyproxy/allowlist.txt && exec tinyproxy -d"]
+    networks:
+      sandbox:
+        ipv4_address: 10.89.2.11
+      external:
+    restart: unless-stopped
+    logging:
+      driver: k8s-file
+      options:
+        max-size: 20m
+
+  # ── Research allowlist proxy ────────────────────────────────────────────
+  # Separate tinyproxy for research agents. Base + research domains only
+  # (no pentest/security domains). Used by sandbox-research.sh.
+  allowlist-research:
+    image: docker.io/vimagick/tinyproxy:latest
+    container_name: claude-sandbox-allowlist-research
+    profiles: ["research"]
+    volumes:
+      - ./tinyproxy.conf:/etc/tinyproxy/tinyproxy.conf:ro,z
+      - ./allowlist.base.txt:/etc/tinyproxy/allowlist.base.txt:ro,z
+      - ./allowlist.research.txt:/etc/tinyproxy/allowlist.research.txt:ro,z
+    entrypoint: ["/bin/sh", "-c", "cat /etc/tinyproxy/allowlist.base.txt /etc/tinyproxy/allowlist.research.txt > /etc/tinyproxy/allowlist.txt && exec tinyproxy -d"]
+    networks:
+      sandbox:
+        ipv4_address: 10.89.2.13
+      external:
+    restart: unless-stopped
+    logging:
+      driver: k8s-file
+      options:
+        max-size: 20m
+
+  # ── Worker ──────────────────────────────────────────────────────────────
+  # Ephemeral agent container. Use sandbox-run.sh to launch tasks.
+  worker:
+    image: localhost/claude-sandbox-agent:latest
+    profiles: ["task"]
+    userns_mode: keep-id
+    networks:
+      - sandbox
+    mem_limit: 4g
+    cpus: 2
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=1G
+      - /home/agent/.claude:size=128M
+    volumes:
+      # Claude binary from host (read-only)
+      - ${CLAUDE_BIN:-/usr/local/bin/claude}:/usr/local/bin/claude:ro,z
+      # Named volume — agent output never touches host filesystem directly
+      - workspace:/workspace
+      # Fake credentials — contains SANDBOX_PLACEHOLDER, not the real token
+      - ./.sandbox-creds.json:/home/agent/.claude/.credentials.json:ro,z
+      # User-scope claude.json — declares the research MCP server.
+      # Mounted to staging path and copied by entrypoint so the file is
+      # owned by the agent user (claude -p silently ignores root-owned config).
+      - ./.sandbox-worker-claude.json:/run/.claude.json.in:ro,z
+    security_opt:
+      - no-new-privileges
+      - mask=/proc/1/mountinfo
+      - mask=/proc/1/mountstats
+      - seccomp=./seccomp-no-userns.json
+    cap_drop:
+      - ALL
+
+secrets:
+  s2-api-key:
+    external: true
+
+volumes:
+  workspace:
+  inference-models:
+
+networks:
+  sandbox:
+    internal: true
+    dns_enabled: false
+    ipam:
+      config:
+        - subnet: 10.89.2.0/24
+          gateway: 10.89.2.1
+  # Inference network — isolates the ollama inference server from the worker.
+  # Only the research server bridges both sandbox and inference_net. The worker
+  # cannot reach the inference server's management API (/api/create, /api/delete)
+  # directly, blocking the model-poisoning attack found in the pentest.
+  inference_net:
+    internal: true
+    dns_enabled: false
+    ipam:
+      config:
+        - subnet: 10.89.4.0/24
+          gateway: 10.89.4.1
+  external:
